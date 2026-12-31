@@ -1,7 +1,7 @@
 {
   "name": "app-fetch",
-  "version": "3.0.1",
-  "description": "custom fetch library",
+  "version": "3.1.0",
+  "description": "Zero-dependency, type-safe wrapper around the native Fetch API with timeout, retry, interceptors and nested query serialization",
   "license": "MIT",
   "author": "jaeryeol2",
   "private": false,
@@ -29,6 +29,7 @@
   "files": [
     "dist",
     "README.md",
+    "README.ko.md",
     "CHANGELOG.md",
     "LICENSE"
   ],

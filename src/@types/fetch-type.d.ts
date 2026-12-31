@@ -87,6 +87,8 @@ export interface BaseFetchOptions
    * 네이티브 fetch에 그대로 전달됩니다. 브라우저에서는 무시됩니다.
    */
   dispatcher?: unknown;
+  /** 스트리밍 요청 본문의 전송 방식. body가 ReadableStream이면 'half'가 자동으로 지정됩니다. */
+  duplex?: 'half';
   /** request timeout */
   timeout?: number;
   /** if fail retry count */
@@ -105,7 +107,8 @@ export interface QueryFetchOptions extends BaseFetchOptions {
 
 export interface BodyFetchOptions extends BaseFetchOptions {
   method: HttpBodyMethod;
-  body?: Record<string, unknown> | BodyInit;
+  /** `object`여야 인덱스 시그니처가 없는 interface(DTO)와 배열도 그대로 전달할 수 있습니다. */
+  body?: object | BodyInit;
 }
 
 export interface HttpErrorType<T = unknown> extends Error {

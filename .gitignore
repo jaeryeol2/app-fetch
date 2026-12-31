@@ -1,9 +1,6 @@
 # Dependencies
 node_modules/
 
-# CodeGraph local index
-.codegraph/
-
 # Build Outputs
 dist/
 

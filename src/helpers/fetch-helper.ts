@@ -22,7 +22,8 @@ export class HttpError<T = unknown> extends Error {
     this.status = status;
     this.data = data;
     this.name = 'HttpError';
-    Object.setPrototypeOf(this, HttpError.prototype);
+    // HttpError로 고정하면 하위 클래스의 instanceof와 메서드가 깨집니다.
+    Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 
@@ -199,16 +200,20 @@ const parseBodyByContentType = async <T>(
   headers: Headers,
   contentType: string,
 ): Promise<AppFetchData<T> | typeof NOT_MATCHED> => {
-  if (isJsonContentType(contentType)) {
+  // boundary/name 같은 파라미터 값에 우연히 '7z', 'pdf' 등이 들어 있으면 오판하므로
+  // 형식 판별에는 미디어 타입만 사용합니다.
+  const mediaType = contentType.split(';', 1)[0].trim();
+
+  if (isJsonContentType(mediaType)) {
     return JSON.parse(createDecoder(contentType).decode(buffer)) as T;
   }
-  if (isBinaryContentType(contentType)) {
+  if (isBinaryContentType(mediaType)) {
     return new Blob([buffer], { type: contentType });
   }
-  if (isFormDataContentType(contentType)) {
+  if (isFormDataContentType(mediaType)) {
     return await new Response(buffer, { headers }).formData();
   }
-  if (isTextContentType(contentType)) {
+  if (isTextContentType(mediaType)) {
     return createDecoder(contentType).decode(buffer);
   }
   return NOT_MATCHED;
@@ -308,7 +313,11 @@ const parseResponseOnce = async <T>(
       return parsedData;
     }
   } catch (error) {
-    console.error('Content parsing failed, executing fallback.', error);
+    // JSON.parse의 에러 메시지에는 응답 본문 일부가 포함되므로 이름만 남깁니다.
+    console.error(
+      'Content parsing failed, executing fallback.',
+      error instanceof Error ? error.name : typeof error,
+    );
   }
 
   return parseFallbackBody(buffer, contentType);

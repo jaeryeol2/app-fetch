@@ -127,6 +127,22 @@ export const exponentialBackoffRetry = (config?: {
 };
 
 /**
+ * 중단된 signal의 사유를 반환합니다. 네이티브 fetch처럼 reason을 그대로 전달해야
+ * AbortSignal.timeout()의 TimeoutError가 유지됩니다. reason이 없는 구형 런타임은 AbortError로 대체합니다.
+ *
+ * @param {AbortSignal} signal 중단된 signal
+ * @returns {unknown} 중단 사유
+ */
+const getAbortReason = (signal: AbortSignal): unknown => {
+  if (signal.reason !== undefined) {
+    return signal.reason;
+  }
+  const error = new Error('The operation was aborted');
+  error.name = 'AbortError';
+  return error;
+};
+
+/**
  * 요청 실행 전 호출되는 beforeRequest 인터셉터들을 순차적으로 실행합니다.
  *
  * @param {RequestInit} mergeOptions fetch 요청 옵션 객체
@@ -155,19 +171,13 @@ export const beforeRequestHandler = async (
 
   for (const interceptor of interceptors) {
     if (signal?.aborted) {
-      const error = new Error('The operation was aborted');
-      error.name = 'AbortError';
-      throw error;
+      throw getAbortReason(signal);
     }
 
     if (signal) {
       let abortListener: (() => void) | undefined;
       const abortPromise = new Promise<never>((_, reject) => {
-        abortListener = () => {
-          const error = new Error('The operation was aborted');
-          error.name = 'AbortError';
-          reject(error);
-        };
+        abortListener = () => reject(getAbortReason(signal));
         signal.addEventListener('abort', abortListener, { once: true });
       });
 
@@ -345,6 +355,9 @@ export const setupRequestBody = (
       if (headers.get('Content-Type')?.toLowerCase().includes('json')) {
         headers.delete('Content-Type');
       }
+    } else if (hasStreamBody(options)) {
+      // Node.js와 Chrome은 스트림 본문에 duplex가 없으면 TypeError로 요청을 거부합니다.
+      (mergeOptions as { duplex?: string }).duplex ??= 'half';
     }
   } else {
     const headers = mergeOptions.headers as Headers;
@@ -577,6 +590,17 @@ export const buildRequestInit = async (
 };
 
 /**
+ * 호출부에 전달되지 않고 버려지는 응답의 본문과 signal 리스너를 해제합니다.
+ * 해제하지 않으면 GC 시점까지 연결이 풀로 돌아가지 않습니다.
+ *
+ * @param {Response} response 버려지는 응답
+ */
+const discardResponse = (response: Response): void => {
+  void response.body?.cancel().catch(() => undefined);
+  releaseBodySignal(response);
+};
+
+/**
  * HTTP 응답 수신 후 재시도 필요 여부를 확인하여 재귀 호출하거나 최종 AppFetchResponse를 형성합니다.
  *
  * @param {Response} response 수신된 Web Response
@@ -618,12 +642,15 @@ export const handleRetryOrReturnResponse = async (
     const retryDecision = await withOnError(
       () => evaluateRetryStrategy(retryContext, options?.retryStrategy, options),
       options?.onError,
-    );
+    ).catch((error: unknown) => {
+      discardResponse(retryClone);
+      discardResponse(response);
+      throw error;
+    });
 
     if (retryDecision.shouldRetry) {
       // 버려지는 응답의 두 분기를 모두 취소해야 연결과 버퍼가 즉시 회수됩니다.
-      void response.body?.cancel().catch(() => undefined);
-      releaseBodySignal(response);
+      discardResponse(response);
       if (!retryClone.bodyUsed) {
         void retryClone.body?.cancel().catch(() => undefined);
       }
@@ -646,7 +673,10 @@ export const handleRetryOrReturnResponse = async (
   await withOnError(
     () => afterResponseHandler(response, options?.afterResponse),
     options?.onError,
-  );
+  ).catch((error: unknown) => {
+    discardResponse(response);
+    throw error;
+  });
 
   return Object.assign(response, {
     getData: <T = unknown>() => getData<T>(response),
@@ -707,10 +737,9 @@ export const handleFetchError = async (
       maxRetries: options?.retry ?? 0,
       method: normalizeMethod(options),
     };
-    const errorDecision = await evaluateRetryStrategy(
-      errorRetryContext,
-      options?.retryStrategy,
-      options,
+    const errorDecision = await withOnError(
+      () => evaluateRetryStrategy(errorRetryContext, options?.retryStrategy, options),
+      options?.onError,
     );
     if (errorDecision.shouldRetry) {
       if (errorDecision.delay > 0) {

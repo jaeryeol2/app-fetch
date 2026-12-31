@@ -40,7 +40,8 @@ app-fetch/
 ├── examples/sample.ts               # Example wrapper for real-project usage (sampleFetch)
 ├── tests/                           # Vitest suite, harness/, runtime-smoke.mjs (tests/tmp/ is gitignored)
 ├── .github/workflows/ci.yml         # CI: lint/typecheck/test on Node 22/24, bundle smoke on 18/20
-├── README.md                        # Library guide
+├── README.md                        # Library guide (English, primary)
+├── README.ko.md                     # Library guide (Korean)
 ├── CHANGELOG.md                     # Release notes
 └── .agents/                         # Agent rules and skills
 ```

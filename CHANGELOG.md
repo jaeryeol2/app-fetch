@@ -2,6 +2,34 @@
 
 이 프로젝트의 주요 변경 사항을 기록합니다. 버전 규칙은 [Semantic Versioning](https://semver.org/lang/ko/)을 따릅니다.
 
+## [3.1.0] - 2027-01-01
+
+### Security
+- **`baseURL: '/'`에서 절대 URL 차단이 동작하지 않던 문제.** `'/'`가 정규화 과정에서 빈 문자열이 되어 `baseURL`이 없는 것으로 취급되었고, `https://외부호스트`와 `//외부호스트` 경로가 인스턴스의 인증 헤더와 함께 전송될 수 있었습니다. 브라우저가 `//`로 해석하는 `/\host`, `/<탭>/host` 형태도 상대 경로로 정규화합니다.
+- 차단 대상 URL이어도 `beforeRequest`(토큰 갱신, 서명 등)가 먼저 실행되던 문제. 이제 URL을 먼저 검사합니다.
+- JSON 파싱 실패 로그(`console.error`)에 응답 본문 일부가 포함되던 문제. 이제 에러 이름만 남깁니다.
+
+### Fixed
+- Dayjs/Moment처럼 `toJSON()`을 구현한 일반 객체를 `query`에 넣으면 내부 필드(`d.$L=ko&d.$y=...`)가 전송되던 문제. 이제 `toJSON()` 결과를 사용합니다.
+- `URLSearchParams`를 `query`로 전달하면 모든 파라미터가 경고 없이 사라지던 문제
+- `timeout`이 2,147,483,647ms를 넘거나 `Infinity`이면 1ms 만에 타임아웃되던 문제. 이제 타임아웃을 적용하지 않습니다.
+- multipart `boundary`나 `name` 파라미터에 `7z`, `pdf` 등이 들어 있으면 응답이 `Blob`으로 잘못 파싱되던 문제. 미디어 타입만으로 판별합니다.
+- 네트워크 에러를 처리하던 중 `retryStrategy`가 예외를 던지면 `onError`가 호출되지 않던 문제
+- `HttpError`를 상속한 클래스에서 `instanceof`와 하위 클래스 메서드가 동작하지 않던 문제
+- `ReadableStream` 본문 요청이 Node.js와 Chrome에서 `duplex option is required`로 항상 실패하던 문제. `duplex: 'half'`를 자동으로 지정합니다.
+- `afterResponse`나 `retryStrategy`가 예외를 던지면 응답 본문이 해제되지 않아 연결이 풀로 돌아가지 않던 문제
+- `beforeRequest` 실행 중 `AbortSignal.timeout()`이 만료되면 `TimeoutError`가 아닌 `AbortError`로 보고되던 문제
+- README에 안내된 `FetchInterceptors`, `BeforeRequestInterceptorType`, `AfterResponseInterceptorType`, `OnErrorType` 타입이 export되지 않던 문제
+
+### Changed
+- `body` 타입을 `object | BodyInit`으로 확장. `interface`로 선언한 DTO와 배열을 타입 단언 없이 전달할 수 있습니다.
+- 개발 의존성 보안 패치 (`vite`, `ws` 등). 배포 패키지는 의존성이 없어 영향이 없습니다.
+
+### Docs
+- README를 영문(`README.md`, 대표)과 국문(`README.ko.md`)으로 분리
+- 경로 조작, 리다이렉트 시 커스텀 인증 헤더 전송, `returnError()` 메시지 노출, 응답 크기 제한에 대한 보안 안내
+- CDN 예제에 메이저 버전 고정(`app-fetch@3`)
+
 ## [3.0.1] - 2026-09-30
 
 ### Changed

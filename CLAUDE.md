@@ -33,7 +33,7 @@ Intentional behaviors (covered by `tests/issue-fixes.test.ts`; don't "fix" them 
 ## Tests
 - Tests are committed; throwaway scripts go in the gitignored `tests/tmp/`.
 - Per `testing-standards.md`, tests use randomized data (no static fixtures), cover `appFetch.create()` isolation, and use `vi.spyOn(globalThis, 'fetch')` (or `window.fetch` under happy-dom) instead of real network, except the local-server smoke tests.
-- Record user-facing changes in `CHANGELOG.md` and the README.
+- Record user-facing changes in `CHANGELOG.md` and both READMEs (`README.md` English, `README.ko.md` Korean).
 
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence

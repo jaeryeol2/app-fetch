@@ -29,6 +29,9 @@ import { composeInterceptors } from './helpers/interceptor-helper';
 const CIRCULAR_REFERENCE_MESSAGE =
   'Circular reference detected in query parameters';
 
+/** setTimeout이 표현할 수 있는 최대 지연(ms). 넘으면 런타임이 1ms로 바꿔 즉시 실행합니다. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /**
  * Map/Set 인스턴스의 순회 가능한 값 목록을 배열로 반환합니다. 그 외 일반 객체는
  * 자체 열거 가능한 속성 값을 배열로 반환합니다.
@@ -177,20 +180,37 @@ const encodeKeyValue = (key: string, value: string): string =>
   `${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 
 /**
+ * `toJSON`을 구현한 일반 객체(Dayjs, Moment 등)를 직렬화용 값으로 바꿉니다.
+ * 그대로 두면 평탄화 과정에서 라이브러리 내부 필드(`$L`, `$d` 등)가 쿼리로 나갑니다.
+ * Date와 toStringTag를 가진 특수 객체는 기존 전용 경로에서 처리합니다.
+ *
+ * @param {unknown} value 쿼리 값
+ * @returns {unknown} toJSON 결과 또는 원본 값
+ */
+const unwrapToJSON = (value: unknown): unknown => {
+  if (Object.prototype.toString.call(value) !== '[object Object]') {
+    return value;
+  }
+  const source = value as { toJSON?: unknown };
+  return typeof source.toJSON === 'function' ? source.toJSON() : value;
+};
+
+/**
  * 배열 원소를 쿼리 파라미터 키 규칙(arrayKey[index])에 맞게 직렬화합니다.
  *
  * @param {string} arrayKey 배열 인덱스가 포함된 키
- * @param {unknown} item 배열 항목
+ * @param {unknown} rawItem 배열 항목
  * @param {WeakSet<object>} seen 순환 참조 감지용 WeakSet
  * @param {FlatQueryFunctionType} flatQuery 재귀 직렬화 헬퍼 함수
  * @returns {string[]} 직렬화된 쿼리 스트링 배열
  */
 const serializeArray = (
   arrayKey: string,
-  item: unknown,
+  rawItem: unknown,
   seen: WeakSet<object>,
   flatQuery: FlatQueryFunctionType,
 ): string[] => {
+  const item = unwrapToJSON(rawItem);
   if (item === undefined || item === null) {
     return [];
   }
@@ -317,7 +337,8 @@ const flatQuery = (
 
   seen.add(query);
 
-  for (const [key, value] of Object.entries(query)) {
+  for (const [key, rawValue] of Object.entries(query)) {
+    const value = unwrapToJSON(rawValue);
     if (value === undefined || value === null) {
       continue;
     }
@@ -354,7 +375,11 @@ const flatQuery = (
 const queryString = (
   query: object | Record<string, unknown>,
   seen: WeakSet<object> = new WeakSet(),
-): string => flatQuery(query, undefined, seen).join('&');
+): string =>
+  // URLSearchParams는 열거 가능한 속성이 없어 flatQuery에 넘기면 모든 파라미터가 사라집니다.
+  query instanceof URLSearchParams
+    ? query.toString()
+    : flatQuery(query, undefined, seen).join('&');
 
 /**
  * baseURL을 정규화하고 끝자리의 중복 슬래시(/)를 제거합니다.
@@ -396,21 +421,21 @@ const getOrigin = (url: string): string | null => {
  * 스킴과 baseURL과 같은 origin의 URL은 허용합니다.
  *
  * @param {string} path 절대 URL
- * @param {string} cleanBase 정규화된 baseURL (없으면 빈 문자열)
+ * @param {string} [baseURL] 설정된 baseURL. '/'도 설정된 것으로 봅니다.
  * @param {boolean} [allowAbsoluteUrls] true이면 검사를 생략
  * @throws {Error} origin이 다른 절대 URL인 경우
  */
 const assertAbsoluteUrlAllowed = (
   path: string,
-  cleanBase: string,
+  baseURL?: string,
   allowAbsoluteUrls?: boolean,
 ): void => {
-  if (!cleanBase || allowAbsoluteUrls || !/^https?:/i.test(path)) {
+  if (!baseURL || allowAbsoluteUrls || !/^https?:/i.test(path)) {
     return;
   }
 
   const origin = getOrigin(path);
-  if (origin !== getOrigin(cleanBase)) {
+  if (origin !== getOrigin(baseURL)) {
     // 전체 URL 대신 origin만 노출해 쿼리에 포함된 토큰이 로그에 남지 않게 합니다.
     throw new Error(
       `Absolute URL origin "${origin}" does not match baseURL. ` +
@@ -432,20 +457,25 @@ const buildBasePath = (path: string, options?: AppFetchOptions): string => {
   // 스킴이 명시된 절대 URL은 그대로 사용합니다. http/https뿐 아니라 blob:, data:,
   // file: 등도 포함해야 브라우저에서 Blob/DataURL 페치가 baseURL에 오염되지 않습니다.
   if (/^[a-z][a-z0-9+.-]*:/i.test(path)) {
-    assertAbsoluteUrlAllowed(path, cleanBase, options?.allowAbsoluteUrls);
+    assertAbsoluteUrlAllowed(
+      path,
+      options?.baseURL,
+      options?.allowAbsoluteUrls,
+    );
     return path;
   }
 
   // '//host/path' 형태는 baseURL이 지정되지 않은 경우에만 프로토콜 상대 URL로 인정합니다.
   // baseURL이 있는데도 이를 절대 URL로 취급하면, 사용자 입력으로 조립된 경로가
   // baseURL을 우회하여 외부 호스트로 인증 헤더와 함께 전송될 수 있습니다.
-  if (path.startsWith('//') && !cleanBase) {
+  // baseURL '/'는 정규화하면 빈 문자열이 되므로 원본 값으로 판별합니다.
+  if (path.startsWith('//') && !options?.baseURL) {
     return path;
   }
 
-  const normalizedPath = path.startsWith('/')
-    ? path.replace(/^\/+/, '/')
-    : `/${path}`;
+  // 브라우저는 '\'를 '/'로 취급하고 탭/개행을 제거하므로, '/\host'도 '//host'처럼
+  // 외부 호스트로 해석됩니다. 앞쪽의 해당 문자를 모두 걷어 내고 '/' 하나로 통일합니다.
+  const normalizedPath = `/${path.replace(/^[/\\\t\n\r]+/, '')}`;
   return cleanBase ? `${cleanBase}${normalizedPath}` : normalizedPath;
 };
 
@@ -536,13 +566,15 @@ const fetchData = (
     try {
       const timeoutMs = options?.timeout ?? 3000;
       requestTimer =
-        timeoutMs > 0
+        timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS
           ? setTimeout(() => {
               isTimedOut = true;
               abortController.abort();
             }, timeoutMs)
           : null;
 
+      // 차단될 URL이면 토큰 갱신·서명 같은 beforeRequest 부수 효과가 일어나기 전에 실패해야 합니다.
+      const url = getURL(path, options);
       const built = await buildRequestInit(
         options,
         mergeHeaders,
@@ -551,7 +583,6 @@ const fetchData = (
       );
       const mergeOptions = built.mergeOptions;
       disposeSignal = built.disposeSignal;
-      const url = getURL(path, options);
 
       isFetchStarted = true;
       response = await fetch(url, mergeOptions);
@@ -699,12 +730,16 @@ export const appFetch = Object.assign(
 );
 
 export type {
+  AfterResponseInterceptorType,
   BeforeRequestContext,
+  BeforeRequestInterceptorType,
   BeforeRequestOptions,
   BodyFetchOptions,
+  FetchInterceptors,
   HttpBodyMethod,
   HttpMethod,
   HttpNoBodyMethod,
+  OnErrorType,
   QueryFetchOptions,
   RetryContext,
   RetryStrategy,

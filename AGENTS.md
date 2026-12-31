@@ -24,7 +24,8 @@ app-fetch/
 ├── dist/                            # tsdown build output
 ├── examples/sample.ts               # Example project wrapper (sampleFetch)
 ├── .github/workflows/ci.yml         # CI: lint/typecheck/test on Node 22/24, bundle smoke on 18/20
-├── README.md                        # Library guide
+├── README.md                        # Library guide (English, primary)
+├── README.ko.md                     # Library guide (Korean)
 ├── CHANGELOG.md                     # Release notes
 └── .agents/                         # Agent rules and skills
 ```
