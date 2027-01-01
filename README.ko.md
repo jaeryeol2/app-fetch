@@ -476,7 +476,7 @@ export const request = async <T>(path: string, options?: AppFetchOptions): Promi
 | 3.0.0 | `exponentialBackoffRetry()`는 `methods`에 적지 않으면 POST와 PATCH를 재시도하지 않음 |
 | 2.0.0 | `baseURL`이 있으면 다른 origin의 절대 URL에 `allowAbsoluteUrls: true` 필요 |
 
-기본값 변경을 포함한 호환성 변경은 메이저 버전에서만 합니다. 최소 한 달 전에 [CHANGELOG](CHANGELOG.md)로 예고하고 옵션으로 먼저 제공합니다.
+기본값 변경을 포함한 호환성 변경은 메이저 버전에서만 하며, [CHANGELOG](CHANGELOG.md)에 기록합니다.
 
 ## 라이선스
 
