@@ -16,4 +16,4 @@ This project is maintained by one person, so response times are best effort.
 
 ## Scope
 
-Limitations listed under "What the library does not protect against" in the [README](README.md) are documented behavior, not vulnerabilities.
+Limitations listed under "What you must handle" in the [README](README.md) are documented behavior, not vulnerabilities.

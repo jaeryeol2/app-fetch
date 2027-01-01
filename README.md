@@ -476,7 +476,7 @@ Types such as `AppFetchOptions`, `AppFetchResponse`, `RetryContext`, and `OnErro
 | 3.0.0 | `exponentialBackoffRetry()` no longer retries POST and PATCH unless you list them in `methods` |
 | 2.0.0 | With `baseURL`, absolute URLs to other origins need `allowAbsoluteUrls: true` |
 
-Breaking changes, including changed defaults, ship only in major versions. They are announced in the [CHANGELOG](CHANGELOG.md) and available as an option at least one month earlier.
+Breaking changes, including changed defaults, ship only in major versions and are listed in the [CHANGELOG](CHANGELOG.md).
 
 ## License
 
