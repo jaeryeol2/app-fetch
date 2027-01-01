@@ -3,8 +3,8 @@
  */
 
 import { expect } from 'vitest';
-import type { AppFetchInstance } from '../../src/@types/fetch-type';
-import { HttpError } from '../../src';
+import { appFetch, HttpError } from '../../src';
+import { setupMockFetch } from './mock-fetch';
 
 /**
  * 네이티브 Headers 인스턴스 무결성 검증
@@ -17,16 +17,37 @@ export function assertHeadersPreserved(headers: unknown, expectedRecord: Record<
   }
 }
 
+interface IsolationConfig {
+  baseURL: string;
+  headers: Record<string, string>;
+}
+
 /**
- * 두 appFetch 인스턴스 간의 격리성 (독립된 기본 설정 및 인터셉터) 검증
+ * 두 인스턴스를 동시에 호출해 baseURL, 헤더, 인터셉터가 서로 섞이지 않는지 실제 전송 값으로 검증
  */
-export function assertInstanceIsolation(
-  instanceA: AppFetchInstance,
-  instanceB: AppFetchInstance,
-): void {
-  expect(instanceA).not.toBe(instanceB);
-  expect(typeof instanceA).toBe('function');
-  expect(typeof instanceB).toBe('function');
+export async function assertInstanceIsolation(
+  configA: IsolationConfig,
+  configB: IsolationConfig,
+): Promise<void> {
+  const mock = setupMockFetch(globalThis);
+  const intercepted: string[] = [];
+  const build = (config: IsolationConfig, name: string) =>
+    appFetch.create({
+      ...config,
+      beforeRequest: (options) => {
+        intercepted.push(name);
+        options.headers.set('X-Instance', name);
+      },
+    });
+
+  await Promise.all([build(configA, 'a')('/isolation'), build(configB, 'b')('/isolation')]);
+
+  expect(intercepted.toSorted()).toEqual(['a', 'b']);
+  for (const [config, name] of [[configA, 'a'], [configB, 'b']] as const) {
+    const call = mock.calls.find((item) => item.url === `${config.baseURL}/isolation`);
+    assertHeadersPreserved(call?.headers, { ...config.headers, 'X-Instance': name });
+  }
+  mock.restore();
 }
 
 /**

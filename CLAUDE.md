@@ -9,6 +9,8 @@ See [@AGENTS.md](AGENTS.md) for full project domain knowledge, core principles, 
 - `npm test` : Vitest harness (8 target environments + dynamic fuzzing). `pretest` runs the build first, because `tests/bundle-dist.test.ts` and `tests/runtime-smoke.mjs` load `dist/`.
 - `npx vitest run tests/issue-fixes.test.ts` : single file (build first if the file touches `dist/`); add `-t "<test name>"` for a single case.
 - `node tests/runtime-smoke.mjs` : framework-free smoke test of the built ESM/CJS bundles against a local HTTP server.
+- `node tests/browser-smoke.mjs` / `node tests/next-smoke.mjs` : built bundle in real Chrome / in a real Next.js App Router production build (need `npm run build`, installed Chrome; the latter also needs network).
+- `TEST_SEED=<seed> npm test` : replay a failed run's random data (the seed is printed at start).
 - `npm run typecheck` : `tsc --noEmit`
 - `npm run lint` : ESLint check (`src`, `tests`)
 
@@ -29,6 +31,9 @@ Intentional behaviors (covered by `tests/issue-fixes.test.ts`; don't "fix" them 
 - With a `baseURL`, cross-origin `http(s)` absolute URLs throw unless `allowAbsoluteUrls: true` (credential-leak/SSRF guard, 2.0.0 breaking change); the error message exposes only the origin.
 - HTTP 4xx/5xx responses resolve normally (no throw, no `onError`); callers wrap with `HttpError`/`returnError` (see `examples/sample.ts`).
 - Timeout errors have `name === 'TimeoutError'` and keep the `Request Timeout. time : {ms}ms` message that tests match on.
+- `totalTimeout` is composed into the user `signal` by `executeRequest` (index.ts), so expiry takes the user-abort path: no retry, covers the body, released via `bindBodySignal`.
+- A per-call `retry: 0` clears the instance `retryStrategy` (`mergeDefaults`); passing both at the same level keeps the strategy.
+- `strictJson` applies to 2xx only; invalid JSON falls back to a string by default until the next major.
 
 ## Tests
 - Tests are committed; throwaway scripts go in the gitignored `tests/tmp/`.

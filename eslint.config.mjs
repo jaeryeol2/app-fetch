@@ -29,8 +29,8 @@ export default [
   // 4. 세부 규칙 커스텀
   {
     rules: {
-      '@typescript-eslint/no-unused-vars': 'warn',
-      '@typescript-eslint/no-explicit-any': 'warn',
+      '@typescript-eslint/no-unused-vars': 'error',
+      '@typescript-eslint/no-explicit-any': 'error',
       // 'prettier/prettier': 'error',
     },
   },

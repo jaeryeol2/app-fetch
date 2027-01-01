@@ -6,8 +6,9 @@ export default defineConfig([
     entry: {
       'app-fetch': 'src/index.ts',
     },
-    sourcemap: false,
-    minify: true,
+    // 장애 시 스택 트레이스를 읽을 수 있도록 압축하지 않습니다. 압축은 사용하는 쪽 번들러가 합니다.
+    sourcemap: true,
+    minify: false,
     clean: true,
     dts: false,
     format: ['esm', 'cjs'],

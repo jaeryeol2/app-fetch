@@ -25,6 +25,8 @@ The harness must perform unit tests against the following 8 target environments:
 7. **Server Template Engines** (Handlebars, EJS, Thymeleaf pre-binding SSR)
 8. **Bundle Validation** (ESM `app-fetch.mjs`, CJS `app-fetch.cjs`, IIFE integrity)
 
+Real runtimes cover React and Vue (`real-csr.test.ts`, `real-ssr.test.ts`), Chrome (`browser-smoke.mjs`), Next.js (`next-smoke.mjs`) and Node (`runtime-smoke.mjs`). Nuxt, NestJS and template engines are covered only by call patterns on a mocked `fetch`; do not describe those as verified in the real framework.
+
 ---
 
 ## 3. Mandatory Dynamic/Random Varied Scenario Validation Principle (Dynamic & Varied Testing Architecture)

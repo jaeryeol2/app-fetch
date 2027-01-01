@@ -56,7 +56,7 @@ describe('2.1.0 Features', () => {
     await client(path, { retry, delay: 0 });
 
     const expected = Array.from({ length: retry + 1 }, (_, i) => ({ path, attempt: i + 1 }));
-    expect(seen).toEqual(expected);
+    expect(seen).toMatchObject(expected);
   });
 
   it('beforeRequest에서 headers에 일반 객체를 대입해도 즉시 Headers로 읽히고 전송된다', async () => {

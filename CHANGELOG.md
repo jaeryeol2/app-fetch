@@ -2,6 +2,35 @@
 
 이 프로젝트의 주요 변경 사항을 기록합니다. 버전 규칙은 [Semantic Versioning](https://semver.org/lang/ko/)을 따릅니다.
 
+## [3.2.0] - 2027-01-01
+
+### Fixed
+- **인스턴스에 `retryStrategy`가 있으면 호출별 `retry: 0`이 무시되어 계속 재시도하던 문제.** README가 부작용 있는 API에 `retry: 0`을 안내하고 있어 중복 처리로 이어질 수 있었습니다.
+- `headers: { Authorization: undefined }`처럼 일반 객체의 값이 `undefined`/`null`이면 문자열 `"undefined"`/`"null"`이 전송되고 인스턴스 헤더를 덮어쓰던 문제. 이제 지정하지 않은 것으로 봅니다.
+- `onError` 훅이 예외를 던지면 원본 에러가 사라지고 뒤의 훅이 실행되지 않던 문제. 나머지 훅을 모두 실행하고, 원본 에러를 훅 예외의 `cause`로 연결합니다.
+
+### Added
+- `totalTimeout` 옵션: 모든 시도, 재시도 대기, 본문 수신을 합친 제한 시간. `timeout`은 헤더 수신까지만 제한하므로 본문이 멈추면 `getData()`가 무한 대기할 수 있었습니다.
+- `strictJson` 옵션: 2xx 응답의 JSON이 깨졌을 때 문자열을 반환하는 대신 `ParseError`를 던집니다.
+- `logger` 옵션: 라이브러리 내부 경고를 `console` 대신 받을 로거
+- 인터셉터 맥락 확장: `beforeRequest`에 `url`, `method`를 추가하고, `afterResponse`와 `onError`의 두 번째 인자로 `{ path, url, method, attempt, elapsedMs }`를 전달합니다. (새 타입 `AfterResponseContext`, `OnErrorContext`, `AppFetchLogger`)
+
+### Changed
+- `exponentialBackoffRetry()`가 `Retry-After` 대기에도 jitter를 더합니다. 서버가 지정한 시간보다 짧아지지 않으며 `maxDelay`를 넘지 않습니다.
+- ESM/CJS 번들을 압축하지 않고 소스맵과 함께 배포합니다. 스크립트 태그용 번들은 그대로 압축합니다.
+
+### Deprecated
+- 2xx 응답의 깨진 JSON을 문자열로 반환하는 기본 동작. 다음 메이저 버전에서 `strictJson: true`를 기본값으로 바꿀 예정입니다.
+
+### Docs
+- README를 빠른 시작, 가이드, 보안, 서버 환경, API 레퍼런스 순으로 재구성하고 목차를 추가. 긴 설명은 표와 짧은 규칙으로 정리
+
+### Internal
+- 모의 `fetch`만 쓰던 8대 환경 매트릭스를 실제 React, Vue(CSR/SSR), Chrome, Next.js App Router 테스트로 교체
+- 테스트 난수 시드 고정(`TEST_SEED`)으로 실패 재현 가능
+- npm provenance 릴리스 워크플로, GitHub Actions SHA 고정, Dependabot, `SECURITY.md`
+- 개발 의존성 `happy-dom` 보안 패치. 배포 패키지는 의존성이 없어 영향이 없습니다.
+
 ## [3.1.0] - 2027-01-01
 
 ### Security
@@ -137,5 +166,11 @@
 - CJS용 타입 선언(`.d.cts`), import/require별 `exports` 분리, `unpkg`/`jsdelivr` 필드
 - `HttpNoBodyMethod`에 `head`/`options`, `AppFetchInstance.create` 필수화
 
+[3.2.0]: https://github.com/jaeryeol2/app-fetch/compare/v3.1.0...v3.2.0
+[3.1.0]: https://github.com/jaeryeol2/app-fetch/compare/v3.0.1...v3.1.0
+[3.0.1]: https://github.com/jaeryeol2/app-fetch/compare/v3.0.0...v3.0.1
+[3.0.0]: https://github.com/jaeryeol2/app-fetch/compare/v2.1.1...v3.0.0
+[2.1.1]: https://github.com/jaeryeol2/app-fetch/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/jaeryeol2/app-fetch/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/jaeryeol2/app-fetch/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/jaeryeol2/app-fetch/releases/tag/v2.0.0

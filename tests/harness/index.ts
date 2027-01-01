@@ -7,6 +7,5 @@ export * from './generators';
 export * from './fuzzer';
 export * from './mock-fetch';
 export * from './environments';
-export * from './matrix-runner';
 export * from './reporter';
 export * from './assertions';

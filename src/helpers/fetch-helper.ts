@@ -6,7 +6,7 @@
  * @author jaeryeol2
  */
 
-import type { AppFetchData } from '../@types/fetch-type';
+import type { AppFetchData, AppFetchOptions } from '../@types/fetch-type';
 
 /**
  * HTTP 상태 코드를 포함하는 전용 Error 클래스입니다.
@@ -263,7 +263,11 @@ const bodySignalDisposers = new WeakMap<Response, () => void>();
  * @param {() => void} dispose signal 해제 함수
  */
 export const bindBodySignal = (response: Response, dispose: () => void): void => {
-  bodySignalDisposers.set(response, dispose);
+  const previous = bodySignalDisposers.get(response);
+  bodySignalDisposers.set(response, () => {
+    previous?.();
+    dispose();
+  });
 };
 
 /**
@@ -274,6 +278,44 @@ export const bindBodySignal = (response: Response, dispose: () => void): void =>
 export const releaseBodySignal = (response: Response): void => {
   bodySignalDisposers.get(response)?.();
   bodySignalDisposers.delete(response);
+};
+
+/** 본문 파싱에 쓰이는 요청 옵션입니다. */
+type ParseOptions = Pick<AppFetchOptions, 'strictJson' | 'logger'>;
+
+/** Response별 파싱 옵션. `getData(response)`로 직접 호출해도 요청 옵션이 적용되게 합니다. */
+const parseOptionsByResponse = new WeakMap<Response, ParseOptions>();
+
+/**
+ * 요청의 파싱 옵션을 Response에 연결합니다.
+ *
+ * @param {Response} response 대상 Response
+ * @param {ParseOptions} [options] 요청 옵션
+ */
+export const bindParseOptions = (
+  response: Response,
+  options?: ParseOptions,
+): void => {
+  if (options) {
+    // options 전체를 보관하면 응답이 살아 있는 동안 요청 본문까지 메모리에 남습니다.
+    const { strictJson, logger } = options;
+    parseOptionsByResponse.set(response, { strictJson, logger });
+  }
+};
+
+const PARSE_ERROR_NAME = 'ParseError';
+
+/**
+ * 깨진 JSON 본문에 대한 에러를 만듭니다. JSON.parse의 에러 메시지에는 본문 일부가
+ * 포함되므로 cause로 연결하지 않습니다.
+ *
+ * @param {number} status HTTP 상태 코드
+ * @returns {Error} name이 'ParseError'인 에러
+ */
+const createParseError = (status: number): Error => {
+  const error = new Error(`Response body is not valid JSON. status : ${status}`);
+  error.name = PARSE_ERROR_NAME;
+  return error;
 };
 
 /**
@@ -313,8 +355,17 @@ const parseResponseOnce = async <T>(
       return parsedData;
     }
   } catch (error) {
+    const options = parseOptionsByResponse.get(response);
+    // 에러 응답은 본문이 깨졌어도 상태 코드와 원문이 더 중요하므로 2xx에만 적용합니다.
+    if (
+      options?.strictJson &&
+      response.ok &&
+      isJsonContentType(contentType.split(';', 1)[0])
+    ) {
+      throw createParseError(response.status);
+    }
     // JSON.parse의 에러 메시지에는 응답 본문 일부가 포함되므로 이름만 남깁니다.
-    console.error(
+    (options?.logger ?? console).error(
       'Content parsing failed, executing fallback.',
       error instanceof Error ? error.name : typeof error,
     );
@@ -346,8 +397,10 @@ export const getData = <T = unknown>(
 
   // 실패한 Promise가 캐시에 남으면 이후 재호출이 영구히 같은 에러로 실패합니다.
   // 그 사이 다른 호출이 캐시를 덮어썼을 수 있으므로 동일 참조일 때만 제거합니다.
-  parsing.catch(() => {
-    if (parsedBodyCache.get(response) === parsing) {
+  // ParseError는 본문이 이미 소비되어 다시 읽을 수 없으므로 캐시에 남겨 같은 에러를 돌려줍니다.
+  parsing.catch((error: unknown) => {
+    const isParseError = error instanceof Error && error.name === PARSE_ERROR_NAME;
+    if (!isParseError && parsedBodyCache.get(response) === parsing) {
       parsedBodyCache.delete(response);
     }
   });
