@@ -28,7 +28,7 @@
 ### Internal
 - 모의 `fetch`만 쓰던 8대 환경 매트릭스를 실제 React, Vue(CSR/SSR), Chrome, Next.js App Router 테스트로 교체
 - 테스트 난수 시드 고정(`TEST_SEED`)으로 실패 재현 가능
-- npm provenance 릴리스 워크플로, GitHub Actions SHA 고정, Dependabot, `SECURITY.md`
+- 태그를 푸시하면 npm에 provenance와 함께 대기 상태로 올리고, 관리자가 승인해야 공개되는 릴리스 워크플로, GitHub Actions SHA 고정, Dependabot, `SECURITY.md`
 - 개발 의존성 `happy-dom` 보안 패치. 배포 패키지는 의존성이 없어 영향이 없습니다.
 
 ## [3.1.0] - 2027-01-01
