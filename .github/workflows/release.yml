@@ -1,6 +1,7 @@
 name: Release
 
-# Publishes to npm with provenance when a vX.Y.Z tag is pushed.
+# Stages the package on npm with provenance when a vX.Y.Z tag is pushed. The version goes public only after
+# a maintainer approves it with 2FA: npmjs.com > account > Staged Packages, or `npm stage approve <stage-id>`.
 # Requires a one-time setup on npmjs.com: package settings > Trusted Publisher > GitHub Actions,
 # repository jaeryeol2/app-fetch, workflow release.yml. No npm token is stored in the repository.
 on:
@@ -14,7 +15,7 @@ jobs:
   verify:
     uses: ./.github/workflows/ci.yml
 
-  publish:
+  stage:
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -30,4 +31,5 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       # npm ci runs the prepare script, which builds dist.
       - run: npm ci
-      - run: npm publish --provenance
+      # Needs npm >= 11.15, which current Node 24 releases include.
+      - run: npm stage publish --provenance
