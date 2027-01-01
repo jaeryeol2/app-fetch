@@ -16,6 +16,28 @@ export interface BeforeRequestContext {
   path: string;
   /** 현재 시도 횟수 (1부터 시작, 재시도마다 증가) */
   attempt: number;
+  /** 대문자로 정규화된 요청 메서드 */
+  method: string;
+  /** baseURL과 query를 결합한 최종 URL. query에 토큰이 있으면 그대로 포함되므로 로그에 남길 때 주의하세요. */
+  url: string;
+}
+
+/** afterResponse 인터셉터에 전달되는 요청 맥락입니다. */
+export interface AfterResponseContext extends BeforeRequestContext {
+  /** 첫 시도를 시작한 뒤 흐른 시간(ms). 재시도와 대기 시간을 포함합니다. */
+  elapsedMs: number;
+}
+
+/** onError 인터셉터에 전달되는 요청 맥락입니다. */
+export interface OnErrorContext extends Omit<AfterResponseContext, 'url'> {
+  /** 최종 URL. URL을 만들기 전에 실패했으면(쿼리 직렬화 오류, 차단된 절대 URL) undefined입니다. */
+  url?: string;
+}
+
+/** 라이브러리 내부 경고를 받을 로거입니다. `console`과 호환됩니다. */
+export interface AppFetchLogger {
+  warn: (message: string, ...args: unknown[]) => void;
+  error: (message: string, ...args: unknown[]) => void;
 }
 
 export type BeforeRequestInterceptorType = (
@@ -25,9 +47,13 @@ export type BeforeRequestInterceptorType = (
 
 export type AfterResponseInterceptorType = (
   response: Response,
+  context: AfterResponseContext,
 ) => void | Promise<void>;
 
-export type OnErrorType = (error: unknown) => void | Promise<void>;
+export type OnErrorType = (
+  error: unknown,
+  context: OnErrorContext,
+) => void | Promise<void>;
 
 export interface FetchInterceptors {
   beforeRequest?: BeforeRequestInterceptorType | BeforeRequestInterceptorType[];
@@ -91,7 +117,16 @@ export interface BaseFetchOptions
   duplex?: 'half';
   /** request timeout */
   timeout?: number;
-  /** if fail retry count */
+  /**
+   * 재시도, 대기, 본문 수신까지 포함한 전체 제한 시간(ms). 기본값은 제한 없음입니다.
+   * `timeout`은 시도별로 헤더 수신까지만 제한하므로, 본문이 멈추는 경우까지 막으려면 지정하세요.
+   */
+  totalTimeout?: number;
+  /** 2xx 응답의 JSON 본문이 깨졌을 때 문자열 폴백 대신 `ParseError`로 거부할지 여부 (기본값 false) */
+  strictJson?: boolean;
+  /** 내부 경고를 받을 로거 (기본값 console) */
+  logger?: AppFetchLogger;
+  /** if fail retry count. 호출별 0은 인스턴스의 retryStrategy도 끕니다. */
   retry?: number;
   /** retry delay time */
   delay?: number;

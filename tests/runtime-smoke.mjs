@@ -25,6 +25,10 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.setHeader('content-type', 'application/json');
+  if (req.url === '/stall') {
+    res.write('{"partial":');
+    return;
+  }
   res.end(
     JSON.stringify({
       method: req.method,
@@ -65,8 +69,16 @@ try {
       `${label}: cross-origin absolute URL blocked`,
     );
 
+    // 구버전 Node에는 AbortSignal.any가 없어 폴백 경로로 본문 수신이 중단되는지 확인합니다.
+    await assert.rejects(
+      api('/stall', { totalTimeout: 200, signal: new AbortController().signal }).getData(),
+      { name: 'TimeoutError' },
+      `${label}: totalTimeout aborts a stalled body`,
+    );
+
     console.log(`ok ${label} (node ${process.version})`);
   }
 } finally {
+  server.closeAllConnections?.();
   server.close();
 }

@@ -17,6 +17,8 @@ import {
   buildRequestInit,
   handleFetchError,
   handleRetryOrReturnResponse,
+  normalizeMethod,
+  resolveAbortSignal,
 } from './helpers/fetch-pipeline-helper';
 import { bindBodySignal } from './helpers/fetch-helper';
 import { composeInterceptors } from './helpers/interceptor-helper';
@@ -31,6 +33,9 @@ const CIRCULAR_REFERENCE_MESSAGE =
 
 /** setTimeout이 표현할 수 있는 최대 지연(ms). 넘으면 런타임이 1ms로 바꿔 즉시 실행합니다. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** 타이머를 걸 수 있는 지연 값인지 확인합니다. 0, Infinity 등은 제한 없음으로 처리합니다. */
+const isTimerDelay = (ms: number): boolean => ms > 0 && ms <= MAX_TIMER_MS;
 
 /**
  * Map/Set 인스턴스의 순회 가능한 값 목록을 배열로 반환합니다. 그 외 일반 객체는
@@ -513,6 +518,23 @@ const getURL = (path: string, options?: AppFetchOptions): string => {
 };
 
 /**
+ * HeadersInit을 Headers로 변환합니다. 일반 객체의 undefined/null 값은 지정하지 않은 것으로 봅니다.
+ * 네이티브 Headers는 이를 문자열 'undefined'/'null'로 바꿔, 토큰이 비어 있을 때
+ * 인스턴스의 인증 헤더를 잘못된 값으로 덮어씁니다.
+ *
+ * @param {HeadersInit} [init] 원본 헤더
+ * @returns {Headers} 새 Headers 객체
+ */
+const toHeaders = (init?: HeadersInit): Headers => {
+  if (!init || Symbol.iterator in init) {
+    return new Headers(init);
+  }
+  return new Headers(
+    Object.entries(init).filter(([, value]) => value !== undefined && value !== null),
+  );
+};
+
+/**
  * 기존 Headers 객체와 커스텀 HeadersInit 객체를 속성 유실 없이 안전하게 병합합니다.
  *
  * @param {HeadersInit} [base] 기본 헤더
@@ -521,10 +543,10 @@ const getURL = (path: string, options?: AppFetchOptions): string => {
  * @author jaeryeol2
  */
 const mergeHeaders = (base?: HeadersInit, custom?: HeadersInit): Headers => {
-  const headers = new Headers(base);
+  const headers = toHeaders(base);
 
   if (custom) {
-    for (const [key, value] of new Headers(custom).entries()) {
+    for (const [key, value] of toHeaders(custom).entries()) {
       headers.set(key, value);
     }
   }
@@ -533,12 +555,24 @@ const mergeHeaders = (base?: HeadersInit, custom?: HeadersInit): Headers => {
 };
 
 /**
+ * 응답 Promise에 본문을 바로 파싱하는 getData() 체이닝을 붙입니다.
+ *
+ * @param {Promise<AppFetchResponse>} promise 응답 Promise
+ * @returns {AppFetchPromise} getData() 메서드가 포함된 Promise
+ */
+const attachGetData = (promise: Promise<AppFetchResponse>): AppFetchPromise =>
+  Object.assign(promise, {
+    getData: <T = unknown>() => promise.then((res) => res.getData<T>()),
+  }) as AppFetchPromise;
+
+/**
  * HTTP 통신을 수행하는 메인 비동기 fetchData 함수입니다.
  * 독립 헬퍼 모듈(fetch-pipeline-helper)을 통해 모듈 스코프 1회 생성 메모리 최적화 및 캡슐화가 적용되어 있습니다.
  *
  * @param {string} path 요청 경로 또는 URL
  * @param {AppFetchOptions} [options] 요청 옵션
  * @param {number} [attemptCount] 현재 시도 횟수 (1-indexed)
+ * @param {number} [startedAt] 첫 시도를 시작한 시각 (performance.now 기준)
  * @returns {AppFetchPromise} getData() 메서드가 포함된 AppFetchPromise
  * @author jaeryeol2
  */
@@ -546,6 +580,7 @@ const fetchData = (
   path: string,
   options?: AppFetchOptions,
   attemptCount = 1,
+  startedAt = performance.now(),
 ): AppFetchPromise => {
   const promise = (async (): Promise<AppFetchResponse> => {
     let requestTimer: ReturnType<typeof setTimeout> | null = null;
@@ -560,13 +595,24 @@ const fetchData = (
       disposeSignal = null;
     };
 
+    const method = normalizeMethod(options);
+    const getContext = () => ({
+      path,
+      attempt: attemptCount,
+      method,
+      elapsedMs: Math.round(performance.now() - startedAt),
+    });
+    const retryRequest = () =>
+      fetchData(path, options, attemptCount + 1, startedAt);
+
     let response: Response;
+    let url: string | undefined;
     // fetch 이전 단계(쿼리/바디 직렬화, beforeRequest)의 에러는 결정적이므로 재시도하지 않습니다.
     let isFetchStarted = false;
     try {
       const timeoutMs = options?.timeout ?? 3000;
       requestTimer =
-        timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS
+        isTimerDelay(timeoutMs)
           ? setTimeout(() => {
               isTimedOut = true;
               abortController.abort();
@@ -574,12 +620,12 @@ const fetchData = (
           : null;
 
       // 차단될 URL이면 토큰 갱신·서명 같은 beforeRequest 부수 효과가 일어나기 전에 실패해야 합니다.
-      const url = getURL(path, options);
+      url = getURL(path, options);
       const built = await buildRequestInit(
         options,
         mergeHeaders,
         abortController,
-        { path, attempt: attemptCount },
+        { path, attempt: attemptCount, method, url },
       );
       const mergeOptions = built.mergeOptions;
       disposeSignal = built.disposeSignal;
@@ -609,10 +655,9 @@ const fetchData = (
         error,
         isTimedOut,
         isFetchStarted || isTimedOut,
-        path,
         options,
-        attemptCount,
-        fetchData,
+        () => ({ ...getContext(), url }),
+        retryRequest,
       );
     } finally {
       // 안전망: 위 경로에서 해제되지 않은 경우에만 동작합니다(해제는 멱등).
@@ -621,18 +666,70 @@ const fetchData = (
 
     // try 밖에서 호출해야 합니다. 안에 두면 재시도(재귀) 시도가 던진 예외를
     // 위 catch가 다시 잡아 재시도가 중복되고 onError가 여러 번 호출됩니다.
+    const requestUrl = url;
     return await handleRetryOrReturnResponse(
       response,
-      path,
       options,
-      attemptCount,
-      fetchData,
+      () => ({ ...getContext(), url: requestUrl }),
+      retryRequest,
     );
   })();
 
-  return Object.assign(promise, {
-    getData: <T = unknown>() => promise.then((res) => res.getData<T>()),
-  }) as AppFetchPromise;
+  return attachGetData(promise);
+};
+
+/**
+ * totalTimeout이 있으면 재시도, 대기, 본문 수신 전체에 하나의 제한 시간을 걸어 요청을 실행합니다.
+ * 제한 시간을 사용자 signal과 합성하므로, 만료되면 사용자 abort와 같은 경로로 즉시 중단됩니다.
+ *
+ * @param {string} path 요청 경로 또는 URL
+ * @param {AppFetchOptions} [options] 요청 옵션
+ * @returns {AppFetchPromise} getData() 메서드가 포함된 AppFetchPromise
+ */
+const executeRequest = (
+  path: string,
+  options?: AppFetchOptions,
+): AppFetchPromise => {
+  const totalTimeout = options?.totalTimeout ?? 0;
+  if (!isTimerDelay(totalTimeout)) {
+    return fetchData(path, options);
+  }
+
+  const controller = new AbortController();
+  const timer: unknown = setTimeout(() => {
+    const error = new Error(`Request Timeout. totalTimeout : ${totalTimeout}ms`);
+    error.name = 'TimeoutError';
+    controller.abort(error);
+  }, totalTimeout);
+  // 본문을 읽지 않고 버린 응답의 타이머가 Node.js 프로세스 종료를 막지 않게 합니다.
+  (timer as { unref?: () => void }).unref?.();
+
+  const { signal, dispose } = resolveAbortSignal(
+    options?.signal,
+    controller.signal,
+  );
+  const release = () => {
+    clearTimeout(timer as ReturnType<typeof setTimeout>);
+    dispose();
+  };
+
+  return attachGetData(
+    fetchData(path, { ...options, signal } as AppFetchOptions).then(
+      (response) => {
+        // 본문 수신까지 제한해야 하므로 getData()가 본문을 다 읽은 뒤에 해제합니다.
+        if (response.body) {
+          bindBodySignal(response, release);
+        } else {
+          release();
+        }
+        return response;
+      },
+      (error: unknown) => {
+        release();
+        throw error;
+      },
+    ),
+  );
 };
 
 /**
@@ -662,6 +759,36 @@ const omitUndefined = <T extends object>(source?: T): Partial<T> => {
 };
 
 /**
+ * 인스턴스 기본 설정에 호출별(또는 파생 인스턴스의) 설정을 병합합니다.
+ *
+ * @param {Omit<AppFetchOptions, 'method' | 'query' | 'body'>} defaults 기본 설정
+ * @param {AppFetchOptions} [options] 우선 적용할 설정
+ * @returns {AppFetchOptions} 병합된 설정
+ */
+const mergeDefaults = (
+  defaults: Omit<AppFetchOptions, 'method' | 'query' | 'body'>,
+  options?: AppFetchOptions,
+): AppFetchOptions => {
+  const overrides = omitUndefined(options);
+  return {
+    ...defaults,
+    // 전략은 retry보다 우선하므로, 호출별 retry: 0만으로 재시도를 끌 수 있게 기본 전략을 해제합니다.
+    ...(overrides.retry === 0 && { retryStrategy: undefined }),
+    ...overrides,
+    headers: mergeHeaders(defaults.headers, options?.headers),
+    beforeRequest: composeInterceptors(
+      defaults.beforeRequest,
+      options?.beforeRequest,
+    ),
+    afterResponse: composeInterceptors(
+      defaults.afterResponse,
+      options?.afterResponse,
+    ),
+    onError: composeInterceptors(defaults.onError, options?.onError),
+  } as AppFetchOptions;
+};
+
+/**
  * 기본 설정(baseURL, headers, timeout, 인터셉터 등)이 캡슐화된 커스텀 appFetch 클라이언트 인스턴스를 생성합니다.
  *
  * @pattern Factory Pattern - 기본 설정 및 인터셉터를 캡슐화한 독립 인스턴스를 생성
@@ -675,44 +802,13 @@ const create = (
   const instance = (
     path: string,
     options?: AppFetchOptions,
-  ): AppFetchPromise => {
-    const mergeOptions = {
-      ...defaults,
-      ...omitUndefined(options),
-      headers: mergeHeaders(defaults.headers, options?.headers),
-      beforeRequest: composeInterceptors(
-        defaults.beforeRequest,
-        options?.beforeRequest,
-      ),
-      afterResponse: composeInterceptors(
-        defaults.afterResponse,
-        options?.afterResponse,
-      ),
-      onError: composeInterceptors(defaults.onError, options?.onError),
-    };
-
-    return fetchData(path, mergeOptions);
-  };
+  ): AppFetchPromise => executeRequest(path, mergeDefaults(defaults, options));
 
   // 파생 인스턴스도 다시 파생할 수 있도록 create를 부여하고, 상위 기본 설정을 누적 상속합니다.
   return Object.assign(instance, {
     create: (
       nextDefaults: Omit<AppFetchOptions, 'method' | 'query' | 'body'>,
-    ): AppFetchInstance =>
-      create({
-        ...defaults,
-        ...omitUndefined(nextDefaults),
-        headers: mergeHeaders(defaults.headers, nextDefaults.headers),
-        beforeRequest: composeInterceptors(
-          defaults.beforeRequest,
-          nextDefaults.beforeRequest,
-        ),
-        afterResponse: composeInterceptors(
-          defaults.afterResponse,
-          nextDefaults.afterResponse,
-        ),
-        onError: composeInterceptors(defaults.onError, nextDefaults.onError),
-      }),
+    ): AppFetchInstance => create(mergeDefaults(defaults, nextDefaults)),
   });
 };
 
@@ -725,12 +821,14 @@ const create = (
 export const appFetch = Object.assign(
   // 내부 재시도용 attemptCount 파라미터가 공개 시그니처에 노출되지 않도록 감쌉니다.
   (path: string, options?: AppFetchOptions): AppFetchPromise =>
-    fetchData(path, options),
+    executeRequest(path, options),
   { create },
 );
 
 export type {
+  AfterResponseContext,
   AfterResponseInterceptorType,
+  AppFetchLogger,
   BeforeRequestContext,
   BeforeRequestInterceptorType,
   BeforeRequestOptions,
@@ -739,6 +837,7 @@ export type {
   HttpBodyMethod,
   HttpMethod,
   HttpNoBodyMethod,
+  OnErrorContext,
   OnErrorType,
   QueryFetchOptions,
   RetryContext,

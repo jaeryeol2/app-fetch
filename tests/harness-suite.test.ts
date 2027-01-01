@@ -23,8 +23,6 @@ import {
   assertHeadersPreserved,
   assertInstanceIsolation,
   assertCircularReferenceRejected,
-  TargetEnvironment,
-  runMatrixSuites,
   generateTestHistoryMarkdown,
 } from './harness';
 
@@ -172,62 +170,7 @@ describe('AGENTS.md Test Harness Architecture Verification', () => {
     });
   });
 
-  describe('4. 8 Target Environments Matrix Runner & Dual-Mode Execution', () => {
-    it('8대 타겟 환경 매트릭스 엔진 일괄 실행 검증', async () => {
-      const results = await runMatrixSuites([
-        {
-          environment: TargetEnvironment.VUE_3_CSR,
-          execute: async (ctx) => {
-            expect(ctx.isBrowser).toBe(true);
-          },
-        },
-        {
-          environment: TargetEnvironment.NUXT_3_DUAL,
-          execute: async (ctx) => {
-            expect(ctx.isDualMode).toBe(true);
-          },
-        },
-        {
-          environment: TargetEnvironment.REACT_18_19_CSR,
-          execute: async (ctx) => {
-            expect(ctx.isBrowser).toBe(true);
-          },
-        },
-        {
-          environment: TargetEnvironment.NEXTJS_APP_ROUTER_DUAL,
-          execute: async (ctx) => {
-            expect(ctx.isDualMode).toBe(true);
-          },
-        },
-        {
-          environment: TargetEnvironment.NESTJS_NODEJS_BACKEND,
-          execute: async (ctx) => {
-            expect(ctx.isNode).toBe(true);
-          },
-        },
-        {
-          environment: TargetEnvironment.JSP_LEGACY_HTML_IIFE,
-          execute: async (ctx) => {
-            expect(ctx.isBrowser).toBe(true);
-          },
-        },
-        {
-          environment: TargetEnvironment.SERVER_TEMPLATE_ENGINES,
-          execute: async (ctx) => {
-            expect(ctx.isDualMode).toBe(true);
-          },
-        },
-        {
-          environment: TargetEnvironment.BUNDLE_DIST_INTEGRITY,
-          execute: async (ctx) => {
-            expect(ctx.isNode).toBe(true);
-          },
-        },
-      ]);
-
-      expect(results.passedCount).toBe(8);
-    });
-
+  describe('4. Dual-Mode Execution', () => {
     it('SSR & CSR Dual-Mode 양방향 통합 검증 하네스 실행', async () => {
       const token = randomString('dual-token', 16);
 
@@ -287,11 +230,11 @@ describe('AGENTS.md Test Harness Architecture Verification', () => {
   });
 
   describe('5. Instance Isolation & Architecture Validation', () => {
-    it('인스턴스 간 격리성 및 독립 옵션 유지 검증', () => {
-      const clientA = appFetch.create({ baseURL: 'https://api-a.com' });
-      const clientB = appFetch.create({ baseURL: 'https://api-b.com' });
+    it('인스턴스 간 격리성 및 독립 옵션 유지 검증', async () => {
+      const configA = { baseURL: 'https://api-a.com', headers: randomHeaders() };
+      const configB = { baseURL: 'https://api-b.com', headers: randomHeaders() };
 
-      assertInstanceIsolation(clientA, clientB);
+      await assertInstanceIsolation(configA, configB);
     });
 
     it('appFetch.create() 기본 옵션(baseURL/headers)이 개별 호출 옵션과 정확히 상속·병합·오버라이드되어야 한다', async () => {

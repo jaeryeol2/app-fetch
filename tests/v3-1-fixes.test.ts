@@ -107,7 +107,8 @@ describe('3.1.0 Fixes', () => {
         onError,
       }),
     ).rejects.toBe(failure);
-    expect(onError.mock.calls).toEqual([[failure]]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toBe(failure);
   });
 
   it('HttpError를 상속한 클래스의 instanceof와 메서드가 유지된다', () => {

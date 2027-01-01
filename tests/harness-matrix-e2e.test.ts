@@ -2,7 +2,7 @@
  * @vitest-environment happy-dom
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { appFetch, returnError, exponentialBackoffRetry } from '../src';
+import { appFetch, HttpError, returnError, exponentialBackoffRetry } from '../src';
 import {
   randomString,
   randomInt,
@@ -21,11 +21,9 @@ import {
   assertInstanceIsolation,
   assertHttpError,
   assertCircularReferenceRejected,
-  TargetEnvironment,
-  runMatrixSuites,
 } from './harness';
 
-describe('AGENTS.md 8-Environment Matrix & Dynamic Harnessing Suite', () => {
+describe('환경별 호출 패턴 (모의 fetch)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
@@ -131,13 +129,11 @@ describe('AGENTS.md 8-Environment Matrix & Dynamic Harnessing Suite', () => {
       // 직접 실패 유도 및 returnError 검증
       mock.restore();
       const failMock = setupMockFetch(globalThis, { status: random4xxOr5xx });
-      try {
-        await appFetch('http://internal-microservice:8080/failing-endpoint');
-      } catch (err: unknown) {
-        assertHttpError(err, random4xxOr5xx);
-        const wrapped = returnError(err);
-        expect(wrapped.status).toBe(random4xxOr5xx);
-      }
+      const failed = await appFetch('http://internal-microservice:8080/failing-endpoint');
+      expect(failed.ok).toBe(false);
+      const error = new HttpError('failed', failed.status, await failed.getData());
+      assertHttpError(error, random4xxOr5xx);
+      expect(returnError(error)).toMatchObject({ status: random4xxOr5xx, data: error.data });
       failMock.restore();
     });
   });
@@ -188,54 +184,16 @@ describe('AGENTS.md 8-Environment Matrix & Dynamic Harnessing Suite', () => {
       const headersB = randomHeaders();
 
       const tenantA = appFetch.create({ baseURL: 'https://tenant-a.com', headers: headersA });
-      const tenantB = appFetch.create({ baseURL: 'https://tenant-b.com', headers: headersB });
 
-      assertInstanceIsolation(tenantA, tenantB);
+      await assertInstanceIsolation(
+        { baseURL: 'https://tenant-a.com', headers: headersA },
+        { baseURL: 'https://tenant-b.com', headers: headersB },
+      );
 
       const circular = generateCircularData();
       await assertCircularReferenceRejected(async () => {
         await tenantA('/test', { query: circular as unknown as Record<string, unknown> });
       });
-    });
-  });
-
-  describe('7. Full 8-Environment Matrix Suite Runner', () => {
-    it('AGENTS.md 정의 8대 타겟 환경 매트릭스 일괄 왕복 검증 (각 환경별 고유 마커로 실제 fetch 응답 검증)', async () => {
-      const pingEnvironment = async (ctx: {
-        environment: string;
-        isBrowser: boolean;
-      }): Promise<void> => {
-        const marker = randomUuid();
-        const target = ctx.isBrowser ? window : globalThis;
-        const mock = setupMockFetch(target, {
-          status: 200,
-          responseBody: JSON.stringify({ marker, environment: ctx.environment }),
-        });
-
-        const client = appFetch.create({ baseURL: 'https://matrix-runner.internal' });
-        const res = await client('/matrix-ping');
-        const data = (await res.getData()) as { marker: string; environment: string };
-
-        if (data.marker !== marker || mock.getCallCount() !== 1) {
-          throw new Error(`Matrix ping verification failed for ${ctx.environment}`);
-        }
-
-        mock.restore();
-      };
-
-      const matrixRun = await runMatrixSuites([
-        { environment: TargetEnvironment.VUE_3_CSR, execute: pingEnvironment },
-        { environment: TargetEnvironment.NUXT_3_DUAL, execute: pingEnvironment },
-        { environment: TargetEnvironment.REACT_18_19_CSR, execute: pingEnvironment },
-        { environment: TargetEnvironment.NEXTJS_APP_ROUTER_DUAL, execute: pingEnvironment },
-        { environment: TargetEnvironment.NESTJS_NODEJS_BACKEND, execute: pingEnvironment },
-        { environment: TargetEnvironment.JSP_LEGACY_HTML_IIFE, execute: pingEnvironment },
-        { environment: TargetEnvironment.SERVER_TEMPLATE_ENGINES, execute: pingEnvironment },
-        { environment: TargetEnvironment.BUNDLE_DIST_INTEGRITY, execute: pingEnvironment },
-      ]);
-
-      expect(matrixRun.passedCount).toBe(8);
-      expect(matrixRun.results.every((r) => r.success)).toBe(true);
     });
   });
 });

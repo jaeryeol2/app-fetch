@@ -6,10 +6,12 @@
  */
 
 import type {
+  AfterResponseContext,
   AfterResponseInterceptorType,
   BeforeRequestContext,
   BeforeRequestInterceptorType,
   BeforeRequestOptions,
+  OnErrorContext,
   OnErrorType,
   RetryContext,
   RetryStrategy,
@@ -17,7 +19,7 @@ import type {
   AppFetchOptions,
   AppFetchResponse,
 } from '../@types/fetch-type';
-import { getData, releaseBodySignal } from './fetch-helper';
+import { bindParseOptions, getData, releaseBodySignal } from './fetch-helper';
 
 /** 기본 재시도 대상 상태 코드. 일시적 장애로 볼 수 있는 코드만 허용 목록으로 둡니다. */
 const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
@@ -37,7 +39,7 @@ const DEFAULT_BACKOFF_METHODS = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE'];
  * @param {AppFetchOptions} [options] 사용자 요청 옵션
  * @returns {string} 대문자 메서드
  */
-const normalizeMethod = (options?: AppFetchOptions): string =>
+export const normalizeMethod = (options?: AppFetchOptions): string =>
   (options?.method ?? 'get').toUpperCase();
 
 /**
@@ -108,21 +110,24 @@ export const exponentialBackoffRetry = (config?: {
     if (context.response && !statusCodes.has(context.response.status)) {
       return { shouldRetry: false };
     }
-    if (context.retryAfterMs !== undefined) {
-      return context.retryAfterMs > maxDelay
-        ? { shouldRetry: false }
-        : { shouldRetry: true, delay: context.retryAfterMs };
-    }
-
     const backoff = Math.min(
       initialDelay * Math.pow(factor, context.attempt - 1),
       maxDelay,
     );
-    return {
-      shouldRetry: true,
-      // 재시도 시점 분산용 난수이며 보안 용도가 아니므로 Math.random으로 충분합니다.
-      delay: jitter ? Math.round(Math.random() * backoff) : backoff, // NOSONAR
-    };
+    // 재시도 시점 분산용 난수이며 보안 용도가 아니므로 Math.random으로 충분합니다.
+    const spread = jitter ? Math.round(Math.random() * backoff) : 0; // NOSONAR
+
+    if (context.retryAfterMs !== undefined) {
+      // 같은 Retry-After를 받은 클라이언트들이 동시에 몰리지 않도록 지정된 시간 뒤로만 분산합니다.
+      return context.retryAfterMs > maxDelay
+        ? { shouldRetry: false }
+        : {
+            shouldRetry: true,
+            delay: Math.min(context.retryAfterMs + spread, maxDelay),
+          };
+    }
+
+    return { shouldRetry: true, delay: jitter ? spread : backoff };
   };
 };
 
@@ -198,12 +203,16 @@ export const beforeRequestHandler = async (
  * 응답 수신 후 호출되는 afterResponse 인터셉터들을 순차적으로 실행합니다.
  *
  * @param {Response} response 수신된 Web Response 객체
- * @param {AfterResponseInterceptorType | AfterResponseInterceptorType[]} [afterResponse] 인터셉터 목록
+ * @param {AfterResponseInterceptorType | AfterResponseInterceptorType[] | undefined} afterResponse 인터셉터 목록
+ * @param {AfterResponseContext} context 요청 맥락
+ * @param {AppFetchOptions} [options] 요청 옵션 (복제 응답의 파싱 옵션)
  * @author jaeryeol2
  */
 export const afterResponseHandler = async (
   response: Response,
-  afterResponse?: AfterResponseInterceptorType | AfterResponseInterceptorType[],
+  afterResponse: AfterResponseInterceptorType | AfterResponseInterceptorType[] | undefined,
+  context: AfterResponseContext,
+  options?: AppFetchOptions,
 ): Promise<void> => {
   if (afterResponse) {
     const interceptors = Array.isArray(afterResponse)
@@ -213,8 +222,9 @@ export const afterResponseHandler = async (
     // 등록 순서대로 직렬 실행합니다(루프 안 await 의도됨, NOSONAR).
     for (const interceptor of interceptors) {
       const clone = response.clone();
+      bindParseOptions(clone, options);
       try {
-        await interceptor(clone); // NOSONAR
+        await interceptor(clone, context); // NOSONAR
       } finally {
         // 읽지 않은 clone은 원본을 읽는 동안 tee 버퍼에 본문 전체를 쌓아 두므로 즉시 해제합니다.
         // 인터셉터 안에서 읽기를 시작했다면(bodyUsed) 그 읽기를 방해하지 않습니다.
@@ -253,22 +263,62 @@ export const sleep = (ms: number, signal?: AbortSignal | null): Promise<void> =>
   });
 
 /**
+ * 훅이 던진 에러에 원본 에러를 `cause`로 연결해 장애 원인이 사라지지 않게 합니다.
+ * 이미 cause가 있거나 연결하면 순환이 생기는 경우에는 그대로 둡니다.
+ *
+ * @param {unknown} hookError onError 훅이 던진 값
+ * @param {unknown} original 훅에 전달된 원본 에러
+ */
+const linkCause = (hookError: unknown, original: unknown): void => {
+  if (
+    !(hookError instanceof Error) ||
+    hookError === original ||
+    hookError.cause !== undefined ||
+    !Object.isExtensible(hookError) ||
+    (original instanceof Error && original.cause === hookError)
+  ) {
+    return;
+  }
+  Object.defineProperty(hookError, 'cause', {
+    value: original,
+    configurable: true,
+    writable: true,
+  });
+};
+
+/**
  * 에러 발생 시 호출되는 onError 인터셉터들을 순차적으로 실행합니다.
+ * 훅이 예외를 던지면 나머지 훅까지 실행한 뒤 첫 예외를 던집니다.
  *
  * @param {unknown} error 발생한 에러 객체
- * @param {OnErrorType | OnErrorType[]} [onError] 에러 인터셉터 목록
+ * @param {OnErrorType | OnErrorType[] | undefined} onError 에러 인터셉터 목록
+ * @param {OnErrorContext} context 요청 맥락
  * @author jaeryeol2
  */
 export const onErrorHandler = async (
   error: unknown,
-  onError?: OnErrorType | OnErrorType[],
+  onError: OnErrorType | OnErrorType[] | undefined,
+  context: OnErrorContext,
 ): Promise<void> => {
-  if (onError) {
-    const interceptors = Array.isArray(onError) ? onError : [onError];
-    // 등록 순서대로 직렬 실행합니다(루프 안 await 의도됨, NOSONAR).
-    for (const interceptor of interceptors) {
-      await interceptor(error); // NOSONAR
+  if (!onError) {
+    return;
+  }
+
+  const interceptors = Array.isArray(onError) ? onError : [onError];
+  const hookErrors: unknown[] = [];
+  // 등록 순서대로 직렬 실행합니다(루프 안 await 의도됨, NOSONAR).
+  // 한 훅이 실패해도 나머지 훅(로깅, 상태 정리)은 원본 에러로 실행합니다.
+  for (const interceptor of interceptors) {
+    try {
+      await interceptor(error, context); // NOSONAR
+    } catch (hookError) {
+      hookErrors.push(hookError);
     }
+  }
+
+  if (hookErrors.length > 0) {
+    linkCause(hookErrors[0], error);
+    throw hookErrors[0];
   }
 };
 
@@ -279,17 +329,19 @@ export const onErrorHandler = async (
  *
  * @template T 작업 결과 타입
  * @param {() => Promise<T>} task 실행할 작업
- * @param {OnErrorType | OnErrorType[]} [onError] 에러 인터셉터 목록
+ * @param {OnErrorType | OnErrorType[] | undefined} onError 에러 인터셉터 목록
+ * @param {() => OnErrorContext} getContext 실패 시점의 요청 맥락을 만드는 함수
  * @returns {Promise<T>} 작업 결과
  */
 const withOnError = async <T>(
   task: () => Promise<T>,
-  onError?: OnErrorType | OnErrorType[],
+  onError: OnErrorType | OnErrorType[] | undefined,
+  getContext: () => OnErrorContext,
 ): Promise<T> => {
   try {
     return await task();
   } catch (error) {
-    await onErrorHandler(error, onError);
+    await onErrorHandler(error, onError, getContext());
     throw error;
   }
 };
@@ -447,9 +499,11 @@ export const evaluateRetryStrategy = async (
   strategy?: RetryStrategy,
   options?: AppFetchOptions,
 ): Promise<{ shouldRetry: boolean; delay: number }> => {
+  const logger = options?.logger ?? console;
+
   // 안전 하드캡: 최대 10회 시도 초과 시 무한 재시도 차단
   if (context.attempt >= 10) {
-    console.warn(
+    logger.warn(
       `app-fetch: Retry limit hard cap reached (${context.attempt} attempts). Halting retries to prevent infinite loop.`,
     );
     return { shouldRetry: false, delay: 0 };
@@ -458,7 +512,7 @@ export const evaluateRetryStrategy = async (
   const decision = await computeRetryDecision(context, strategy, options);
 
   if (decision.shouldRetry && hasStreamBody(options)) {
-    console.warn(
+    logger.warn(
       'app-fetch: Retry skipped because the request body is a ReadableStream, ' +
         'which can only be consumed once and cannot be safely re-sent. ' +
         'To enable retries for this request, provide a re-creatable body instead ' +
@@ -549,6 +603,9 @@ export const buildRequestInit = async (
     afterResponse: undefined,
     onError: undefined,
     timeout: undefined,
+    totalTimeout: undefined,
+    strictJson: undefined,
+    logger: undefined,
     retry: undefined,
     delay: undefined,
     retryStrategy: undefined,
@@ -565,7 +622,7 @@ export const buildRequestInit = async (
   Object.defineProperty(mergeOptions, 'headers', {
     get: () => headers,
     set: (value: HeadersInit) => {
-      headers = value instanceof Headers ? value : new Headers(value);
+      headers = value instanceof Headers ? value : mergeHeaders(value);
     },
     enumerable: true,
     configurable: true,
@@ -604,23 +661,19 @@ const discardResponse = (response: Response): void => {
  * HTTP 응답 수신 후 재시도 필요 여부를 확인하여 재귀 호출하거나 최종 AppFetchResponse를 형성합니다.
  *
  * @param {Response} response 수신된 Web Response
- * @param {string} path 요청 경로
- * @param {AppFetchOptions} [options] 요청 옵션
- * @param {number} attemptCount 시도 횟수
- * @param {(path: string, options?: AppFetchOptions, attemptCount?: number) => Promise<AppFetchResponse>} fetchExecutor 실행기
+ * @param {AppFetchOptions | undefined} options 요청 옵션
+ * @param {() => AfterResponseContext} getContext 현재 시점의 요청 맥락을 만드는 함수
+ * @param {() => Promise<AppFetchResponse>} retryRequest 다음 시도를 실행하는 함수
  * @returns {Promise<AppFetchResponse>} AppFetchResponse
  */
 export const handleRetryOrReturnResponse = async (
   response: Response,
-  path: string,
   options: AppFetchOptions | undefined,
-  attemptCount: number,
-  fetchExecutor: (
-    path: string,
-    options?: AppFetchOptions,
-    attemptCount?: number,
-  ) => Promise<AppFetchResponse>,
+  getContext: () => AfterResponseContext,
+  retryRequest: () => Promise<AppFetchResponse>,
 ): Promise<AppFetchResponse> => {
+  bindParseOptions(response, options);
+
   // 재시도 설정이 전혀 없으면 재시도 판정 자체가 불필요합니다. 이 경우 clone을 만들지 않아
   // 아무도 소비하지 않는 복제 스트림이 매 요청마다 버퍼를 점유하는 것을 방지합니다.
   // 2xx 성공 응답은 재시도 대상이 아니므로 전략을 호출하지 않습니다. 전략이 attempt만
@@ -631,9 +684,10 @@ export const handleRetryOrReturnResponse = async (
 
   if (canRetry) {
     const retryClone = response.clone();
+    bindParseOptions(retryClone, options);
     const retryContext: RetryContext = {
       response: retryClone,
-      attempt: attemptCount,
+      attempt: getContext().attempt,
       maxRetries: options?.retry ?? 0,
       method: normalizeMethod(options),
       retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
@@ -642,6 +696,7 @@ export const handleRetryOrReturnResponse = async (
     const retryDecision = await withOnError(
       () => evaluateRetryStrategy(retryContext, options?.retryStrategy, options),
       options?.onError,
+      getContext,
     ).catch((error: unknown) => {
       discardResponse(retryClone);
       discardResponse(response);
@@ -657,7 +712,7 @@ export const handleRetryOrReturnResponse = async (
       if (retryDecision.delay > 0) {
         await sleep(retryDecision.delay, options?.signal);
       }
-      return await fetchExecutor(path, options, attemptCount + 1);
+      return await retryRequest();
     }
 
     // 재시도하지 않기로 했으면 판정용 clone은 더 이상 쓰이지 않습니다.
@@ -671,8 +726,9 @@ export const handleRetryOrReturnResponse = async (
   }
 
   await withOnError(
-    () => afterResponseHandler(response, options?.afterResponse),
+    () => afterResponseHandler(response, options?.afterResponse, getContext(), options),
     options?.onError,
+    getContext,
   ).catch((error: unknown) => {
     discardResponse(response);
     throw error;
@@ -690,24 +746,18 @@ export const handleRetryOrReturnResponse = async (
  * @param {boolean} isTimedOut 타임아웃 여부
  * @param {boolean} isRetryable 재시도 가능 여부. fetch 이전 단계(쿼리 직렬화, 바디 직렬화,
  *   beforeRequest)의 에러는 다시 시도해도 같은 결과이므로 false로 전달됩니다.
- * @param {string} path 요청 경로
- * @param {AppFetchOptions} [options] 요청 옵션
- * @param {number} attemptCount 시도 횟수
- * @param {(path: string, options?: AppFetchOptions, attemptCount?: number) => Promise<AppFetchResponse>} fetchExecutor 실행기
+ * @param {AppFetchOptions | undefined} options 요청 옵션
+ * @param {() => OnErrorContext} getContext 현재 시점의 요청 맥락을 만드는 함수
+ * @param {() => Promise<AppFetchResponse>} retryRequest 다음 시도를 실행하는 함수
  * @returns {Promise<AppFetchResponse>}
  */
 export const handleFetchError = async (
   error: unknown,
   isTimedOut: boolean,
   isRetryable: boolean,
-  path: string,
   options: AppFetchOptions | undefined,
-  attemptCount: number,
-  fetchExecutor: (
-    path: string,
-    options?: AppFetchOptions,
-    attemptCount?: number,
-  ) => Promise<AppFetchResponse>,
+  getContext: () => OnErrorContext,
+  retryRequest: () => Promise<AppFetchResponse>,
 ): Promise<AppFetchResponse> => {
   let formattedError = error;
 
@@ -723,7 +773,7 @@ export const handleFetchError = async (
 
   // 사용자가 전달한 signal에 의해 abort된 경우 재시도 없이 즉시 중단
   if (options?.signal?.aborted) {
-    await onErrorHandler(formattedError, options?.onError);
+    await onErrorHandler(formattedError, options?.onError, getContext());
     throw formattedError;
   }
 
@@ -733,22 +783,23 @@ export const handleFetchError = async (
   if (isRetryable && (hasRetryStrategy || hasPlainRetryCount)) {
     const errorRetryContext: RetryContext = {
       error: formattedError,
-      attempt: attemptCount,
+      attempt: getContext().attempt,
       maxRetries: options?.retry ?? 0,
       method: normalizeMethod(options),
     };
     const errorDecision = await withOnError(
       () => evaluateRetryStrategy(errorRetryContext, options?.retryStrategy, options),
       options?.onError,
+      getContext,
     );
     if (errorDecision.shouldRetry) {
       if (errorDecision.delay > 0) {
         await sleep(errorDecision.delay, options?.signal);
       }
-      return await fetchExecutor(path, options, attemptCount + 1);
+      return await retryRequest();
     }
   }
 
-  await onErrorHandler(formattedError, options?.onError);
+  await onErrorHandler(formattedError, options?.onError, getContext());
   throw formattedError;
 };
